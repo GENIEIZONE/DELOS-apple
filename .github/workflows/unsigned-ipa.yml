@@ -1,0 +1,55 @@
+# 포크한 저장소의 .github/workflows/unsigned-ipa.yml 로 넣고 Actions 탭에서 수동 실행
+name: Unsigned IPA
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      # Kishi DriverKit 드라이버는 유료 개발자 계정 없이는 서명·설치가 안 되므로 iOS 앱에서 빼고 빌드
+      - name: Remove Kishi driver from the iOS app
+        run: |
+          P=DELOS.xcodeproj/project.pbxproj
+          sed -i '' '/D00000000000000000042004/d' "$P"
+          sed -i '' '/D00000000000000000055002 \/\* PBXTargetDependency \*\/,$/d' "$P"
+          grep -n 'KishiDriver.dext in' "$P" && exit 1 || echo "driver removed"
+
+      - name: Toolchain
+        run: |
+          XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          cp Config/Local.example.xcconfig Config/Local.xcconfig
+
+      - name: Build (iOS, Release, unsigned)
+        run: |
+          xcodebuild -project DELOS.xcodeproj -scheme DELOS -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "app: $APP"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          rm -rf Payload/*.app/SystemExtensions
+          zip -qry DELOS-unsigned.ipa Payload
+          ls -lh DELOS-unsigned.ipa
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: DELOS-unsigned-ipa
+          path: DELOS-unsigned.ipa
